@@ -1,45 +1,44 @@
 # ============================================
 # VEVOR BLE Diesel Heater - ESPHome Configuration
-# ============================================
-# 
-# WICHTIG: Vor der Nutzung anpassen!
-# 1. Ersetze die MAC-Adresse mit deiner Heizungs-MAC
-# 2. Ändere den Gerätenamen wenn gewünscht
-# 3. Erstelle eine secrets.yaml mit WiFi-Daten
 #
-# MAC-Adresse deiner Heizung findest du mit:
-# - BLE Scanner App (z.B. "nRF Connect")
+# Forked from github.com/Knutnoh/Vevor-BLE-ESPHOME/
+# All credits from his great work, I added some functions for ESPNOW comm
+# ============================================
+#
+# IMPORTANT: Adjust before use!
+# 1. Replace the MAC address with the MAC address of your heating system.
+# 2. Change the device name if desired
+# 3. Create a secrets.yaml file with WiFi details
+#
+# You can find the MAC address of your heating system using:
+# - BLE Scanner App (e.g. "nRF Connect")
 # - ESPHome BLE Tracker Log
 # ============================================
 
 substitutions:
-  # WICHTIG: Hier deine BLE Heizungs-MAC-Adresse eintragen!
-  heater_mac: "00:00:00:00:00:00"  # so lassen und "Heizung suchen" druecken
+  # WICHTIG: Enter your BLE heating system MAC address here!
+  heater_mac: "00:00:00:00:00:00"  # <-- REPLACE!
+
+  # ESP-NOW: MAC del display LCD (esp32-lcd4-v4) che riceve i dati e manda i comandi
+  # (lo trovi nel log del display all'avvio o nella pagina web del display)
+  espnow_mac: "00:00:00:00:00:00"  # <-- REPLACE with the LCD MAC!
   
-  # Optional: Gerätenamen anpassen
+  # Optional: Rename device
   name: bt-vevor-ble
-  friendly_name: Diesel Standheizung
+  friendly_name: Diesel Heater
+  comment: Bluetooth Diesel Heater controller
   
-  # BLE Service UUIDs (normalerweise identisch für alle VEVOR Heizungen)
+  # BLE Service UUIDs (normally identical for all VEVOR heaters)
   service_uuid: "0000fff0-0000-1000-8000-00805f9b34fb"
   char_fff1_uuid: "0000fff1-0000-1000-8000-00805f9b34fb"
   char_fff2_uuid: "0000fff2-0000-1000-8000-00805f9b34fb"
 
 esphome:
   name: ${name}
-  name_add_mac_suffix: true  # Fügt automatisch MAC-Suffix hinzu für Eindeutigkeit
+  name_add_mac_suffix: false  # Automatically adds a MAC suffix for uniqueness
   friendly_name: ${friendly_name}
+  comment: ${comment}
   min_version: 2025.9.3
-  on_boot:
-    priority: -100
-    then:
-      # Per Knopfdruck gefundene Heizung hat Vorrang vor heater_mac
-      - lambda: |-
-          if (id(heizung_adresse) != 0) {
-            id(heizung_ble).set_address(id(heizung_adresse));
-          } else if (id(heizung_ble).address_str()[0] == '\0') {
-            id(suche_text).publish_state("Keine Heizung eingerichtet - auf 'Heizung suchen' druecken");
-          }
   project:
     name: vevor.ble_heater
     version: "1.0"
@@ -51,13 +50,12 @@ dashboard_import:
 packages:
   esphome_web: github://esphome/example-configs/esphome-web/esp32.yaml@main
 
-esp32_improv:
+improv_ble:
   authorizer: none
 
 web_server:
   port: 80
   version: 3
-  local: true
 
 captive_portal:
 
@@ -66,37 +64,6 @@ esp32_ble_tracker:
     interval: 1100ms
     window: 1100ms
     active: true
-  # Nur während der Suche: Geräte merken, die wie eine Heizung aussehen
-  on_ble_advertise:
-    then:
-      - lambda: |-
-          if (!id(suche_aktiv)) return;
-          const std::string name = x.get_name().str();
-          bool passt = name.rfind("Heater", 0) == 0;
-          const auto fff0 = esp32_ble_tracker::ESPBTUUID::from_uint16(0xFFF0);
-          for (const auto &u : x.get_service_uuids()) {
-            if (u == fff0) passt = true;
-          }
-          const uint64_t adr = x.address_uint64();
-          for (size_t i = 0; i < id(fund_adressen).size(); i++) {
-            if (id(fund_adressen)[i] == adr) {
-              if (x.get_rssi() > id(fund_signal)[i]) id(fund_signal)[i] = x.get_rssi();
-              if (id(fund_namen)[i].empty()) id(fund_namen)[i] = name;
-              return;
-            }
-          }
-          char mac[18];
-          snprintf(mac, sizeof(mac), "%02X:%02X:%02X:%02X:%02X:%02X", (int) ((adr >> 40) & 0xFF), (int) ((adr >> 32) & 0xFF),
-                   (int) ((adr >> 24) & 0xFF), (int) ((adr >> 16) & 0xFF), (int) ((adr >> 8) & 0xFF), (int) (adr & 0xFF));
-          if (!passt) {
-            ESP_LOGD("Suche", "Anderes Geraet: %s '%s' %d dB", mac, name.c_str(), x.get_rssi());
-            return;
-          }
-          if (id(fund_adressen).size() >= 5) return;
-          ESP_LOGI("Suche", "Heizung gefunden: %s '%s' %d dB", mac, name.c_str(), x.get_rssi());
-          id(fund_adressen).push_back(adr);
-          id(fund_namen).push_back(name);
-          id(fund_signal).push_back(x.get_rssi());
 
 esp32:
   board: esp32dev
@@ -106,17 +73,36 @@ esp32:
 logger:
   level: DEBUG
 
-# API Encryption Key wird automatisch generiert beim ersten Kompilieren
+# The API encryption key is automatically generated during the first compilation.
 api:
+  encryption:
+    key: !secret pistapasta_encryption_key
 
 ota:
   - platform: esphome
-  - platform: web_server
+    password: !secret ota_password
 
-# WiFi Credentials in secrets.yaml speichern!
-# Erstelle eine secrets.yaml Datei mit:
-# wifi_ssid: "DeinWiFiName"
-# wifi_password: "DeinWiFiPasswort"
+# ---------------------------------------------------------------
+# ESP-NOW verso il display LCD
+#  Telemetria  (Vevor -> LCD, ogni 2 s):  [60][flags][power][stato][goal][room x10 LE int16][shell][volt x10 LE int16]
+#     flags: bit0 BLE connesso, bit1 modo automatico, bit2 switch Fan, bit3 switch Altitudine
+#     0x7FFF (room/volt) o 255 (shell/goal/stato) = dato non disponibile
+#  Comandi     (LCD -> Vevor):            [70][codice]
+#     1 accensione/spegnimento, 2 Fan, 3 Altitudine, 4 cambio modo,
+#     5 Temp +, 6 Temp -, 7 Fan +, 8 Fan -
+#  I comandi sono accettati solo dal MAC ${espnow_mac}.
+# ---------------------------------------------------------------
+espnow:
+  id: my_espnow
+  auto_add_peer: true
+  peers:
+    - "${espnow_mac}"
+  on_receive:
+    - address: "${espnow_mac}"
+      then:
+        - script.execute:
+            id: vv_rx_cmd
+            code: !lambda 'return (size >= 2 && data[0] == 70) ? (int) data[1] : 0;'
 wifi:
   ssid: !secret wifi_ssid
   password: !secret wifi_password
@@ -125,421 +111,257 @@ wifi:
     password: "12345678"
 
 globals:
-  # Per Suche gewählte Heizung, bleibt nach Neustart erhalten (0 = heater_mac verwenden)
-  - id: heizung_adresse
-    type: uint64_t
-    restore_value: true
-    initial_value: '0'
-  - id: suche_aktiv
+  - id: ble_connected
     type: bool
     initial_value: 'false'
-  - id: fund_adressen
-    type: std::vector<uint64_t>
-  - id: fund_namen
-    type: std::vector<std::string>
-  - id: fund_signal
-    type: std::vector<int>
-  - id: ble_verbunden
-    type: bool
-    initial_value: 'false'
-  - id: aktueller_modus
+  - id: current_mode
     type: int
     initial_value: '1'
-  - id: command_aktiv
+  - id: command_active
     type: bool
     initial_value: 'false'
-  - id: letzter_befehl_zeit
+  - id: last_command_time
     type: unsigned long
     initial_value: '0'
-  # true, solange aktuelle Werte von der Heizung vorliegen
-  - id: daten_gueltig
-    type: bool
-    initial_value: 'false'
-  - id: letzter_empfang
-    type: uint32_t
+  # Ultimo stato letto dal riscaldatore (per il pacchetto ESP-NOW)
+  - id: vv_power            # 0 = OFF, 1 = ON, 2 = raffreddamento
+    type: uint8_t
     initial_value: '0'
-  # zuletzt gemeldeter Zustand: 0 = aus, 1 = läuft, 2 = Abkühlen/Herunterfahren
-  - id: heizung_zustand
-    type: int
-    initial_value: '0'
-  # wann zuletzt der Ein/Aus-Umschaltbefehl gesendet wurde
-  - id: power_gesendet
-    type: uint32_t
-    initial_value: '0'
-  - id: power_versuche
-    type: int
-    initial_value: '0'
-  - id: power_senden
-    type: bool
-    initial_value: 'false'
-  - id: power_ziel
-    type: bool
-    initial_value: 'false'
+  - id: vv_state            # 0..5 = Ready, Warm-up, Self-test, Ignition, Heating, Shut down (255 = ignoto)
+    type: uint8_t
+    initial_value: '255'
 
 script:
-  # Sucht 30 s lang nach Heizungen. Bei genau einem Treffer in der Nähe wird
-  # er übernommen, sonst wählt man per "Heizung waehlen" eine Nummer.
-  - id: heizung_suchen
-    mode: single
-    then:
-      - if:
-          condition:
-            lambda: 'return id(daten_gueltig) && id(heizung_zustand) != 0;'
-          then:
-            - lambda: 'id(suche_text).publish_state("Heizung laeuft noch - erst ausschalten");'
-            - script.stop: heizung_suchen
-      - script.stop: heizung_schalten
-      - lambda: |-
-          id(fund_adressen).clear();
-          id(fund_namen).clear();
-          id(fund_signal).clear();
-          id(heizung_ble).set_enabled(false);
-          id(suche_aktiv) = true;
-          id(suche_text).publish_state("Suche laeuft (30 s) ...");
-      - script.execute: daten_ungueltig
-      - delay: 30s
-      - lambda: |-
-          id(suche_aktiv) = false;
-          const size_t anzahl = id(fund_adressen).size();
-          // Ein einzelnes, schwaches Signal kann die Heizung des Nachbarn sein
-          if (anzahl == 1 && id(fund_signal)[0] >= -75) {
-            id(heizung_uebernehmen).execute(1);
-            return;
-          }
-          std::string text = "Keine Heizung gefunden. Hersteller-App schliessen und erneut suchen.";
-          if (anzahl > 0) {
-            text = "Nummer waehlen:";
-            for (size_t i = 0; i < anzahl; i++) {
-              const uint64_t adr = id(fund_adressen)[i];
-              char zeile[48];
-              snprintf(zeile, sizeof(zeile), " %d) %02X:%02X:%02X:%02X:%02X:%02X %ddB", (int) i + 1,
-                       (int) ((adr >> 40) & 0xFF), (int) ((adr >> 32) & 0xFF), (int) ((adr >> 24) & 0xFF),
-                       (int) ((adr >> 16) & 0xFF), (int) ((adr >> 8) & 0xFF), (int) (adr & 0xFF), id(fund_signal)[i]);
-              text += zeile;
-            }
-          }
-          id(suche_text).publish_state(text);
-          id(heizung_ble).set_enabled(true);
-
-  - id: heizung_uebernehmen
-    mode: restart
+  # Esecuzione dei comandi arrivati dal display via ESP-NOW (stessi comandi dei pulsanti/switch qui sotto)
+  - id: vv_rx_cmd
+    mode: queued
+    max_runs: 10
     parameters:
-      nr: int
+      code: int
     then:
       - if:
           condition:
-            lambda: |-
-              return (id(daten_gueltig) && id(heizung_zustand) != 0) ||
-                     nr < 1 || nr > (int) id(fund_adressen).size();
+            lambda: 'return code == 1;'
           then:
-            - lambda: 'id(suche_text).publish_state("Nicht uebernommen: Nummer unbekannt oder Heizung laeuft");'
-            - script.stop: heizung_uebernehmen
-      - script.stop: heizung_schalten
-      # Erst trennen, dann die Adresse wechseln
-      - lambda: 'id(heizung_ble).set_enabled(false);'
-      - delay: 2s
-      - lambda: |-
-          id(heizung_adresse) = id(fund_adressen)[nr - 1];
-          id(heizung_ble).set_address(id(heizung_adresse));
-          id(power_gesendet) = 0;
-          id(suche_text).publish_state(std::string("Uebernommen: ") + id(heizung_ble).address_str());
-      - script.execute: daten_ungueltig
-      - delay: 2s
-      - lambda: |-
-          global_preferences->sync();
-          id(heizung_ble).set_enabled(true);
+            - script.execute:
+                id: send_command_safe
+                cmd: 0xA1
+      - if:
+          condition:
+            lambda: 'return code == 2;'
+          then:
+            - switch.toggle: fan_mode
+      - if:
+          condition:
+            lambda: 'return code == 3;'
+          then:
+            - switch.toggle: altitude_mode
+      - if:
+          condition:
+            lambda: 'return code == 4;'
+          then:
+            - button.press: btn_switch_mode
+      - if:
+          condition:
+            lambda: 'return code == 5;'
+          then:
+            - button.press: btn_temp_up
+      - if:
+          condition:
+            lambda: 'return code == 6;'
+          then:
+            - button.press: btn_temp_down
+      - if:
+          condition:
+            lambda: 'return code == 7;'
+          then:
+            - button.press: btn_fan_up
+      - if:
+          condition:
+            lambda: 'return code == 8;'
+          then:
+            - button.press: btn_fan_down
 
   - id: send_command_safe
-    mode: queued        # Befehle nacheinander senden, keiner geht verloren
+    # queued: i tocchi ripetuti dal display (+ + +) non vengono persi mentre un comando e' in corso
+    mode: queued
     max_runs: 10
     parameters:
       cmd: int
     then:
-      - lambda: 'id(command_aktiv) = true;'
+      - lambda: 'id(command_active) = true;'
       - delay: 100ms
       - ble_client.ble_write:
-          id: heizung_ble
+          id: heater_ble
           service_uuid: ${service_uuid}
           characteristic_uuid: ${char_fff2_uuid}
           value: !lambda |-
-            if (cmd == 0xA1) id(power_gesendet) = millis();
             uint8_t checksum = 0xBA + 0xAB + 0x04 + 0xBB + cmd;
             return {0xBA, 0xAB, 0x04, 0xBB, (uint8_t)cmd, 0x00, 0x00, checksum};
       - delay: 500ms
       - ble_client.ble_write:
-          id: heizung_ble
+          id: heater_ble
           service_uuid: ${service_uuid}
           characteristic_uuid: ${char_fff2_uuid}
           value: [0xBA, 0xAB, 0x04, 0xCC, 0x00, 0x00, 0x00, 0x35]
       - delay: 500ms
       - lambda: |-
-          id(command_aktiv) = false;
-          id(letzter_befehl_zeit) = millis();
-
-  # Ein/Aus: 0xA1 ist ein Umschaltbefehl. Deshalb nur senden, wenn der
-  # gemeldete Zustand abweicht, und auf die Bestätigung warten.
-  # "restart": Es gilt immer der zuletzt gewünschte Zustand.
-  - id: heizung_schalten
-    mode: restart
-    parameters:
-      ein: bool
-    then:
-      - lambda: 'id(power_versuche) = 0;'
-      - repeat:
-          count: 4      # höchstens 3x senden, beim 4. Durchlauf nur noch prüfen
-          then:
-            - script.wait: send_command_safe
-            # Aktuelle Werte abwarten. Ist noch ein Umschaltbefehl unbestätigt,
-            # bis zu 15 s auf dessen Wirkung warten, sonst würde doppelt geschaltet.
-            - wait_until:
-                condition:
-                  lambda: |-
-                    const bool offen = id(power_gesendet) != 0 && millis() - id(power_gesendet) < 15000 &&
-                        (id(power_ziel) ? id(heizung_zustand) != 1 : id(heizung_zustand) == 1);
-                    return !offen && id(daten_gueltig) && millis() - id(letzter_empfang) < 7000 &&
-                        (id(power_gesendet) == 0 || (int32_t)(id(letzter_empfang) - id(power_gesendet)) > 3000);
-                timeout: 20s
-            - lambda: |-
-                const bool frisch = id(daten_gueltig) && millis() - id(letzter_empfang) < 7000 &&
-                    (id(power_gesendet) == 0 || (int32_t)(id(letzter_empfang) - id(power_gesendet)) > 3000);
-                const bool erreicht = ein ? id(heizung_zustand) == 1 : id(heizung_zustand) != 1;
-                id(power_senden) = false;
-                if (!frisch) {
-                  ESP_LOGW("Schalten", "Keine aktuellen Werte der Heizung - nichts gesendet");
-                } else if (erreicht) {
-                  ESP_LOGI("Schalten", "Heizung ist %s", ein ? "an" : "aus bzw. faehrt herunter");
-                } else if (ein && id(heizung_zustand) == 2) {
-                  ESP_LOGW("Schalten", "Heizung kuehlt ab oder lueftet - nicht eingeschaltet");
-                } else if (id(power_versuche) >= 3) {
-                  ESP_LOGE("Schalten", "Keine Bestaetigung nach 3 Versuchen");
-                } else {
-                  id(power_senden) = true;
-                  id(power_versuche) += 1;
-                  id(power_ziel) = ein;
-                }
-            - if:
-                condition:
-                  lambda: 'return !id(power_senden);'
-                then:
-                  # Schalter auf den gemeldeten Zustand setzen
-                  - lambda: 'id(heizung_schalter).publish_state(id(heizung_zustand) == 1);'
-                  - script.stop: heizung_schalten
-            - script.execute:
-                id: send_command_safe
-                cmd: 0xA1
-
-  # Verbindung weg oder Werte veraltet: alles als unbekannt melden
-  - id: daten_ungueltig
-    then:
-      - lambda: |-
-          id(daten_gueltig) = false;
-          id(daten_aktuell).publish_state(false);
-          id(heizung_an_sensor).invalidate_state();
-          id(zielwert).publish_state(NAN);
-          id(raumtemperatur).publish_state(NAN);
-          id(batteriespannung).publish_state(NAN);
-          id(schalentemperatur).publish_state(NAN);
-          id(betriebsmodus_text).publish_state("Unbekannt");
-          id(fehler_text).publish_state("Unbekannt");
-          id(heizung_status_text).publish_state("Keine Daten");
+          id(command_active) = false;
+          id(last_command_time) = millis();
 
 interval:
-  # Kommt 30 s lang nichts von der Heizung, gelten die Werte als veraltet
-  - interval: 5s
+  # Telemetria verso il display LCD (ogni 2 s, anche con BLE scollegato: il flag bit0 lo segnala)
+  - interval: 2s
     then:
-      - if:
-          condition:
-            lambda: 'return id(daten_gueltig) && millis() - id(letzter_empfang) > 30000;'
-          then:
-            - script.execute: daten_ungueltig
-      # alten Umschaltbefehl nach 1 min vergessen (Schutz vor millis()-Überlauf)
-      - lambda: 'if (millis() - id(power_gesendet) > 60000) id(power_gesendet) = 0;'
+      - espnow.send:
+          address: "${espnow_mac}"
+          data: !lambda |-
+            auto x10 = [](float v) -> int16_t { return std::isnan(v) ? (int16_t) 0x7FFF : (int16_t) lroundf(v * 10.0f); };
+            auto u8 = [](float v) -> uint8_t { return std::isnan(v) ? (uint8_t) 255 : (uint8_t) lroundf(v); };
+            uint8_t flags = (id(ble_connected) ? 0x01 : 0) |
+                            (id(current_mode) == 1 ? 0x02 : 0) |
+                            (id(fan_mode).state ? 0x04 : 0) |
+                            (id(altitude_mode).state ? 0x08 : 0);
+            int16_t room = x10(id(room_temp).state);
+            int16_t volt = x10(id(input_voltage).state);
+            return std::vector<uint8_t>{
+              60, flags, id(vv_power), id(vv_state), u8(id(target_temp).state),
+              (uint8_t) (room & 0xFF), (uint8_t) ((room >> 8) & 0xFF),
+              u8(id(shelltemperature).state),
+              (uint8_t) (volt & 0xFF), (uint8_t) ((volt >> 8) & 0xFF)};
 
   - interval: 5s
     then:
       - if:
           condition:
             lambda: |-
-              return id(ble_verbunden) && 
-                     !id(command_aktiv) && 
-                     (millis() - id(letzter_befehl_zeit) > 2000);
+              return id(ble_connected) && 
+                     !id(command_active) && 
+                     (millis() - id(last_command_time) > 2000);
           then:
             - ble_client.ble_write:
-                id: heizung_ble
+                id: heater_ble
                 service_uuid: ${service_uuid}
                 characteristic_uuid: ${char_fff2_uuid}
                 value: [0xBA, 0xAB, 0x04, 0xCC, 0x00, 0x00, 0x00, 0x35]
 
 ble_client:
   - mac_address: ${heater_mac}
-    id: heizung_ble
+    id: heater_ble
     on_connect:
-      - lambda: 'id(ble_verbunden) = true;'
-      - logger.log: "BLE Verbunden"
+      - lambda: 'id(ble_connected) = true;'
+      - logger.log: "BLE Connected"
       - delay: 2s
       - ble_client.ble_write:
-          id: heizung_ble
+          id: heater_ble
           service_uuid: ${service_uuid}
           characteristic_uuid: ${char_fff2_uuid}
           value: [0xBA, 0xAB, 0x04, 0xCC, 0x00, 0x00, 0x00, 0x35]
           
     on_disconnect:
-      - lambda: 'id(ble_verbunden) = false;'
-      - logger.log: "BLE Getrennt"
-      - script.execute: daten_ungueltig
+      - lambda: 'id(ble_connected) = false;'
+      - logger.log: "BLE Not Connected"
 
 text_sensor:
   - platform: template
-    name: "Heizung Suche"
-    id: suche_text
-    icon: "mdi:bluetooth-connect"
+    name: "Operating mode"
+    id: operation_text
 
   - platform: template
-    name: "Heizung Adresse"
-    icon: "mdi:identifier"
-    update_interval: 10s
-    lambda: 'return std::string(id(heizung_ble).address_str());'
-
-  - platform: template
-    name: "Betriebsmodus"
-    id: betriebsmodus_text
-
-  - platform: template
-    name: "Heizungsstatus"
-    id: heizung_status_text
-
-  - platform: template
-    name: "Fehler"
-    id: fehler_text
-    icon: "mdi:alert-circle-outline"
+    name: "Heating status"
+    id: heating_status_text
 
 binary_sensor:
   - platform: template
-    name: "Heizung Status"
-    id: heizung_an_sensor
-
-  - platform: template
-    name: "Daten aktuell"
-    id: daten_aktuell
-    device_class: connectivity
+    name: "Heating Status"
+    id: heating_an_sensor
 
 sensor:
   - platform: template
-    name: "Zielwert"
-    id: zielwert
+    name: "Target Temperature"
+    id: target_temp
     accuracy_decimals: 0
 
   - platform: template
-    name: "Raumtemperatur"
-    id: raumtemperatur
+    name: "Room Temperature"
+    id: room_temp
     unit_of_measurement: "°C"
     accuracy_decimals: 1
 
   - platform: template
-    name: "Batteriespannung"
-    id: batteriespannung
+    name: "Main Voltage"
+    id: input_voltage
     unit_of_measurement: "V"
     accuracy_decimals: 1
     device_class: voltage
 
   - platform: template
-    name: "Schalentemperatur"
-    id: schalentemperatur
+    name: "Shell temperature"
+    id: shelltemperature
     unit_of_measurement: "°C"
     accuracy_decimals: 0
 
   - platform: ble_client
     type: characteristic
-    id: ble_antwort
-    ble_client_id: heizung_ble
+    id: ble_response
+    ble_client_id: heater_ble
     service_uuid: ${service_uuid}
     characteristic_uuid: ${char_fff1_uuid}
-    name: "BLE Rohdaten"
+    name: "BLE Raw data"
     notify: true
-    # Nicht aktiv auslesen: Die Heizung beantwortet Lesezugriffe nicht, nach 30 s
-    # wuerde die Verbindung getrennt. Die Werte kommen per Benachrichtigung.
-    update_interval: never
     lambda: |-
       if (x.size() >= 21 && x[0] == 0xAB && x[1] == 0xBA) {
-        uint8_t strom = x[4];
-        uint8_t modus_flag = x[5];
-        uint8_t ziel = x[6];
-        uint8_t betrieb_zustand = x[7];
-        uint8_t spannung = x[9];
-        // Byte 11: Rohwert minus 30 (°C) bzw. minus 22 (°F), Byte 10 = Einheit.
-        // Zuordnung aus github.com/Spettacolo83/homeassistant-diesel-heater (MIT)
-        float raumtemp = (x[10] == 1) ? ((int) x[11] - 22 - 32) / 1.8f : (float) ((int) x[11] - 30);
-        uint8_t schalentemp = x[13];
+        uint8_t power = x[4];
+        uint8_t mode_flag = x[5];
+        uint8_t goal = x[6];
+        uint8_t operating_state = x[7];
+        uint8_t tension = x[9];
+        float roomtemp = x[11] / 2.2;
+        uint8_t shelltemp = x[13];
         
-        const char* zustand_namen[] = {"Bereit", "Aufwärmen", "Selbsttest", "Zündung", "Heizen"};
-        // 0 = aus, 1 = heizt, 2 = Abkühlen, 4 = Lüften, 6 = Standby
-        const bool ist_aus = (strom == 0x00 || strom == 0x06);
-        const char* strom_status = ist_aus ? "AUS" : (strom == 0x01) ? "EIN" : (strom == 0x04) ? "Lüften" : "Kühlphase";
+        const char* state_names[] = {"Ready", "Warm-up", "Self-test", "Ignition", "Heating", "Shut down"};
+        const char* power_status = (power == 0x00) ? "OFF" : (power == 0x01) ? "ON" : "Cooling phase";
         
-        // Modus 0xFF bedeutet Störung, Byte 6 ist dann der Fehlercode
-        const bool stoerung = (modus_flag == 0xFF);
+        id(vv_power) = power;
+        id(vv_state) = operating_state;
+
+        ESP_LOGW("BLE", "power: %s | Mode: %s | goal: %d", power_status, mode_flag ? "Automatic" : "Manual", goal);
         
-        ESP_LOGW("BLE", "Strom: %s (%d) | Modus: %d | Ziel/Fehler: %d", strom_status, strom, modus_flag, ziel);
+        id(heating_an_sensor).publish_state(power == 0x01);
+        id(heating_switch).publish_state(power == 0x01);
+        id(current_mode) = mode_flag;
+        id(target_temp).publish_state(goal);
+        id(room_temp).publish_state(roomtemp);
+        id(input_voltage).publish_state(tension);
+        id(shelltemperature).publish_state(shelltemp);
+        id(operation_text).publish_state(mode_flag ? "Automatic" : "Manual");
         
-        // Nur Byte 4 entscheidet: Beim Ausschalten wechselt es sofort auf Abkühlen.
-        // (Byte 7 = 5 tritt auch bei voll brennender Heizung auf.)
-        id(heizung_zustand) = ist_aus ? 0 : (strom == 0x01) ? 1 : 2;
-        id(letzter_empfang) = millis();
-        id(daten_gueltig) = true;
-        id(daten_aktuell).publish_state(true);
-        
-        id(heizung_an_sensor).publish_state(strom == 0x01);
-        // Während eines Schaltvorgangs nicht zurückspringen
-        if (!id(heizung_schalten).is_running()) {
-          id(heizung_schalter).publish_state(id(heizung_zustand) == 1);
+        std::string status_text = power_status;
+        if (power == 0x01 && operating_state < 6) {
+          status_text = status_text + " - " + state_names[operating_state];
         }
-        // Bei Störung Modus und Zielwert nicht überschreiben
-        if (!stoerung) {
-          id(aktueller_modus) = modus_flag;
-          id(zielwert).publish_state(ziel);
-          id(betriebsmodus_text).publish_state(modus_flag ? "Automatik" : "Manuell");
-        }
-        
-        const char* fehler_namen[] = {"E2 - Spannung", "E3 - Glühkerze", "E4 - Kraftstoffpumpe", "E5 - Übertemperatur",
-          "E6 - Gebläse", "E7 - Kommunikation", "E8 - Flammabriss", "E9 - Sensor", "E10 - Startfehler", "CO-Alarm"};
-        std::string fehler = "Kein Fehler";
-        if (stoerung && ziel >= 2 && ziel <= 11) {
-          fehler = fehler_namen[ziel - 2];
-        } else if (stoerung && ziel != 0) {
-          fehler = "Fehlercode " + std::to_string(ziel);
-        }
-        id(fehler_text).publish_state(fehler);
-        id(raumtemperatur).publish_state(raumtemp);
-        id(batteriespannung).publish_state(spannung);
-        id(schalentemperatur).publish_state(schalentemp);
-        
-        std::string status_text = strom_status;
-        if (strom == 0x01 && betrieb_zustand < 5) {
-          status_text = status_text + " - " + zustand_namen[betrieb_zustand];
-        }
-        id(heizung_status_text).publish_state(status_text);
+        id(heating_status_text).publish_state(status_text);
       }
       return x.size();
 
 switch:
   - platform: template
-    name: "Heizung Ein/Aus"
-    id: heizung_schalter
+    name: "Heating On/Off"
+    id: heating_switch
     icon: "mdi:fire"
     optimistic: true
-    restore_mode: DISABLED   # beim Neustart des ESP nichts schalten
     turn_on_action:
       - script.execute:
-          id: heizung_schalten
-          ein: true
+          id: send_command_safe
+          cmd: 0xA1
     turn_off_action:
       - script.execute:
-          id: heizung_schalten
-          ein: false
+          id: send_command_safe
+          cmd: 0xA1
 
   - platform: template
-    name: "Lüfter"
-    id: luefter_modus
+    name: "Fan"
+    id: fan_mode
     icon: "mdi:fan"
     optimistic: true
     turn_on_action:
@@ -552,8 +374,8 @@ switch:
           cmd: 0xA4
 
   - platform: template
-    name: "Höhenmodus"
-    id: hoehenmodus
+    name: "Altitude mode"
+    id: altitude_mode
     icon: "mdi:mountain"
     optimistic: true
     turn_on_action:
@@ -567,26 +389,8 @@ switch:
 
 button:
   - platform: template
-    name: "Heizung suchen"
-    icon: "mdi:magnify"
-    on_press:
-      - script.execute: heizung_suchen
-
-  # Verwirft die gefundene Heizung, danach gilt wieder heater_mac
-  - platform: template
-    name: "Heizung vergessen"
-    icon: "mdi:link-off"
-    on_press:
-      - if:
-          condition:
-            lambda: 'return !(id(daten_gueltig) && id(heizung_zustand) != 0);'
-          then:
-            - lambda: 'id(heizung_adresse) = 0;'
-            - delay: 2s
-            - lambda: 'App.safe_reboot();'
-
-  - platform: template
-    name: "Modus Wechseln"
+    name: "Switch Mode"
+    id: btn_switch_mode
     icon: "mdi:swap-horizontal"
     on_press:
       - script.execute:
@@ -594,48 +398,52 @@ button:
           cmd: 0xAD
 
   - platform: template
-    name: "Temperatur +"
+    name: "Temperature +"
+    id: btn_temp_up
     icon: "mdi:thermometer-plus"
     on_press:
       - if:
           condition:
-            lambda: 'return id(daten_gueltig) && id(aktueller_modus) == 1;'
+            lambda: 'return id(current_mode) == 1;'
           then:
             - script.execute:
                 id: send_command_safe
                 cmd: 0xA2
 
   - platform: template
-    name: "Temperatur -"
+    name: "Temperature -"
+    id: btn_temp_down
     icon: "mdi:thermometer-minus"
     on_press:
       - if:
           condition:
-            lambda: 'return id(daten_gueltig) && id(aktueller_modus) == 1;'
+            lambda: 'return id(current_mode) == 1;'
           then:
             - script.execute:
                 id: send_command_safe
                 cmd: 0xA3
 
   - platform: template
-    name: "Gebläse +"
+    name: "Fan +"
+    id: btn_fan_up
     icon: "mdi:fan-plus"
     on_press:
       - if:
           condition:
-            lambda: 'return id(daten_gueltig) && id(aktueller_modus) == 0;'
+            lambda: 'return id(current_mode) == 0;'
           then:
             - script.execute:
                 id: send_command_safe
                 cmd: 0xA2
 
   - platform: template
-    name: "Gebläse -"
+    name: "Fan -"
+    id: btn_fan_down
     icon: "mdi:fan-minus"
     on_press:
       - if:
           condition:
-            lambda: 'return id(daten_gueltig) && id(aktueller_modus) == 0;'
+            lambda: 'return id(current_mode) == 0;'
           then:
             - script.execute:
                 id: send_command_safe
@@ -643,73 +451,61 @@ button:
 
 number:
   - platform: template
-    name: "Heizung waehlen"
-    icon: "mdi:format-list-numbered"
-    min_value: 1
-    max_value: 5
-    step: 1
-    mode: box
-    optimistic: false
-    set_action:
-      - script.execute:
-          id: heizung_uebernehmen
-          nr: !lambda 'return (int) x;'
-
-  - platform: template
-    name: "Zieltemperatur"
-    id: temperatur_slider
+    name: "Temperature Target"
+    id: temperature_slider
     min_value: 8
     max_value: 36
     step: 1
     unit_of_measurement: "°C"
     mode: slider
     optimistic: false
-    lambda: 'return (id(aktueller_modus) == 1) ? id(zielwert).state : (float)NAN;'
+    lambda: |-
+      return (id(current_mode) == 1) ? id(target_temp).state : (float)NAN;
     set_action:
       - if:
           condition:
-            lambda: 'return id(daten_gueltig) && id(aktueller_modus) == 1 && (int)x != (int)id(zielwert).state;'
+            lambda: 'return id(current_mode) == 1 && (int)x != (int)id(target_temp).state;'
           then:
-            - lambda: 'id(command_aktiv) = true;'
+            - lambda: 'id(command_active) = true;'
             - repeat:
-                count: !lambda 'return abs((int)x - (int)id(zielwert).state);'
+                count: !lambda 'return abs((int)x - (int)id(target_temp).state);'
                 then:
                   - ble_client.ble_write:
-                      id: heizung_ble
+                      id: heater_ble
                       service_uuid: ${service_uuid}
                       characteristic_uuid: ${char_fff2_uuid}
-                      value: !lambda 'return ((int)x > (int)id(zielwert).state) ? std::vector<uint8_t>{0xBA, 0xAB, 0x04, 0xBB, 0xA2, 0x00, 0x00, 0xC6} : std::vector<uint8_t>{0xBA, 0xAB, 0x04, 0xBB, 0xA3, 0x00, 0x00, 0xC7};'
+                      value: !lambda 'return ((int)x > (int)id(target_temp).state) ? std::vector<uint8_t>{0xBA, 0xAB, 0x04, 0xBB, 0xA2, 0x00, 0x00, 0xC6} : std::vector<uint8_t>{0xBA, 0xAB, 0x04, 0xBB, 0xA3, 0x00, 0x00, 0xC7};'
                   - delay: 600ms
             - delay: 500ms
             - lambda: |-
-                id(command_aktiv) = false;
-                id(letzter_befehl_zeit) = millis();
+                id(command_active) = false;
+                id(last_command_time) = millis();
 
   - platform: template
-    name: "Gebläsestufe"
+    name: "Fan Speed Target"
     id: level_slider
     min_value: 1
     max_value: 6
     step: 1
     mode: slider
     optimistic: false
-    lambda: 'return (id(aktueller_modus) == 0) ? id(zielwert).state : (float)NAN;'
+    lambda: 'return (id(current_mode) == 0) ? id(target_temp).state : (float)NAN;'
     set_action:
       - if:
           condition:
-            lambda: 'return id(daten_gueltig) && id(aktueller_modus) == 0 && (int)x != (int)id(zielwert).state;'
+            lambda: 'return id(current_mode) == 0 && (int)x != (int)id(target_temp).state;'
           then:
-            - lambda: 'id(command_aktiv) = true;'
+            - lambda: 'id(command_active) = true;'
             - repeat:
-                count: !lambda 'return abs((int)x - (int)id(zielwert).state);'
+                count: !lambda 'return abs((int)x - (int)id(target_temp).state);'
                 then:
                   - ble_client.ble_write:
-                      id: heizung_ble
+                      id: heater_ble
                       service_uuid: ${service_uuid}
                       characteristic_uuid: ${char_fff2_uuid}
-                      value: !lambda 'return ((int)x > (int)id(zielwert).state) ? std::vector<uint8_t>{0xBA, 0xAB, 0x04, 0xBB, 0xA2, 0x00, 0x00, 0xC6} : std::vector<uint8_t>{0xBA, 0xAB, 0x04, 0xBB, 0xA3, 0x00, 0x00, 0xC7};'
+                      value: !lambda 'return ((int)x > (int)id(target_temp).state) ? std::vector<uint8_t>{0xBA, 0xAB, 0x04, 0xBB, 0xA2, 0x00, 0x00, 0xC6} : std::vector<uint8_t>{0xBA, 0xAB, 0x04, 0xBB, 0xA3, 0x00, 0x00, 0xC7};'
                   - delay: 600ms
             - delay: 500ms
             - lambda: |-
-                id(command_aktiv) = false;
-                id(letzter_befehl_zeit) = millis();
+                id(command_active) = false;
+                id(last_command_time) = millis();
