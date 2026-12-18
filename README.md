@@ -69,9 +69,9 @@ La mappatura della temperatura ambiente e dei codici di errore deriva da [homeas
 
 1. Integra il codice YAML nel tuo progetto ESPHome e inserisci `wifi_ssid` e `wifi_password` nel file `secrets.yaml`.
 2. Esegui il flashing sull'ESP32. **Non** è necessario inserire alcun indirizzo MAC.
-3. Chiudi l'app del produttore, quindi seleziona **"Cerca riscaldatore"** (Heizung suchen) in Home Assistant o nell'interfaccia web dell'ESP (l'operazione richiede 30 secondi).
-4. Se viene rilevato un solo riscaldatore nelle vicinanze, questo verrà configurato automaticamente. In caso contrario, la funzione **"Ricerca riscaldatore"** mostrerà un elenco: inserisci il numero corrispondente nel campo **"Seleziona riscaldatore"** (Heizung waehlen).
-5. Il campo **"Indirizzo riscaldatore"** (Heizung Adresse) mostra l'indirizzo attualmente in uso. Tale indirizzo viene memorizzato anche dopo un riavvio; per rimuoverlo, utilizza la funzione **"Dimentica riscaldatore"** (Heizung vergessen). ⚠️ Se ci sono più riscaldatori nelle vicinanze (ad esempio in un campeggio), assicurati di aver selezionato quello giusto. Per individuarlo, la soluzione più sicura consiste nell'alimentare elettricamente solo il proprio dispositivo.
+3. Chiudi l'app del produttore, quindi premi **"Search heater"** in Home Assistant o nell'interfaccia web dell'ESP (l'operazione richiede 30 secondi).
+4. Se viene rilevato un solo riscaldatore nelle vicinanze, questo verrà configurato automaticamente. In caso contrario, il sensore **"Heater Search"** mostrerà un elenco: inserisci il numero corrispondente nel campo **"Choose heater"**.
+5. Il sensore **"Heater Address"** mostra l'indirizzo attualmente in uso. Tale indirizzo viene memorizzato anche dopo un riavvio; per rimuoverlo, usa il pulsante **"Forget heater"**. ⚠️ Se ci sono più riscaldatori nelle vicinanze (ad esempio in un campeggio), assicurati di aver selezionato quello giusto. Per individuarlo, la soluzione più sicura consiste nell'alimentare elettricamente solo il proprio dispositivo.
 
 ### Indirizzo fisso (opzionale)
 
@@ -79,10 +79,11 @@ Se si conosce l'indirizzo, è possibile inserirlo nella sezione **substitutions*
 
 ```yaml
 substitutions:
-name: bt-vevor-ble
-friendly_name: Diesel_Standheizung
-heater_mac: "00:00:00:00:00:00"   # 00:... = ricerca tramite pressione di un tasto
-service_uuid: "0000fff0-0000-1000-8000-00805f9b34fb"
-char_fff1_uuid: "0000fff1-0000-1000-8000-00805f9b34fb"
-char_fff2_uuid: "0000fff2-0000-1000-8000-00805f9b34fb"
+  name: bt-vevor-ble
+  friendly_name: Diesel Heater
+  heater_mac: "00:00:00:00:00:00"   # 00:... = ricerca tramite pressione di un tasto
+  espnow_mac: "00:00:00:00:00:00"   # MAC del display LCD che riceve i dati ESP-NOW
+  service_uuid: "0000fff0-0000-1000-8000-00805f9b34fb"
+  char_fff1_uuid: "0000fff1-0000-1000-8000-00805f9b34fb"
+  char_fff2_uuid: "0000fff2-0000-1000-8000-00805f9b34fb"
 ```

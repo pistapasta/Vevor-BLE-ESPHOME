@@ -6,18 +6,19 @@
 # ============================================
 #
 # IMPORTANT: Adjust before use!
-# 1. Replace the MAC address with the MAC address of your heating system.
+# 1. Leave heater_mac at 00:00:00:00:00:00 and press "Search heater" after flashing
+#    (or enter the MAC address of your heater for a fixed address)
 # 2. Change the device name if desired
 # 3. Create a secrets.yaml file with WiFi details
 #
-# You can find the MAC address of your heating system using:
+# If you want a fixed address, you can find the MAC address of your heater using:
 # - BLE Scanner App (e.g. "nRF Connect")
 # - ESPHome BLE Tracker Log
 # ============================================
 
 substitutions:
-  # WICHTIG: Enter your BLE heating system MAC address here!
-  heater_mac: "00:00:00:00:00:00"  # <-- REPLACE!
+  # Leave at 00:00:00:00:00:00 and press "Search heater", or enter your BLE heater MAC address here
+  heater_mac: "00:00:00:00:00:00"  # 00:... = search with the button
 
   # ESP-NOW: MAC del display LCD (esp32-lcd4-v4) che riceve i dati e manda i comandi
   # (lo trovi nel log del display all'avvio o nella pagina web del display)
@@ -39,6 +40,16 @@ esphome:
   friendly_name: ${friendly_name}
   comment: ${comment}
   min_version: 2025.9.3
+  on_boot:
+    priority: -100
+    then:
+      # A heater found with the button takes precedence over heater_mac
+      - lambda: |-
+          if (id(heater_address) != 0) {
+            id(heater_ble).set_address(id(heater_address));
+          } else if (id(heater_ble).address_str()[0] == '\0') {
+            id(search_text).publish_state("No heater configured - press 'Search heater'");
+          }
   project:
     name: vevor.ble_heater
     version: "1.0"
@@ -64,6 +75,37 @@ esp32_ble_tracker:
     interval: 1100ms
     window: 1100ms
     active: true
+  # Only while searching: remember devices that look like a heater
+  on_ble_advertise:
+    then:
+      - lambda: |-
+          if (!id(search_active)) return;
+          const std::string name = x.get_name().str();
+          bool matches = name.rfind("Heater", 0) == 0;
+          const auto fff0 = esp32_ble_tracker::ESPBTUUID::from_uint16(0xFFF0);
+          for (const auto &u : x.get_service_uuids()) {
+            if (u == fff0) matches = true;
+          }
+          const uint64_t addr = x.address_uint64();
+          for (size_t i = 0; i < id(found_addresses).size(); i++) {
+            if (id(found_addresses)[i] == addr) {
+              if (x.get_rssi() > id(found_signal)[i]) id(found_signal)[i] = x.get_rssi();
+              if (id(found_names)[i].empty()) id(found_names)[i] = name;
+              return;
+            }
+          }
+          char mac[18];
+          snprintf(mac, sizeof(mac), "%02X:%02X:%02X:%02X:%02X:%02X", (int) ((addr >> 40) & 0xFF), (int) ((addr >> 32) & 0xFF),
+                   (int) ((addr >> 24) & 0xFF), (int) ((addr >> 16) & 0xFF), (int) ((addr >> 8) & 0xFF), (int) (addr & 0xFF));
+          if (!matches) {
+            ESP_LOGD("Search", "Other device: %s '%s' %d dB", mac, name.c_str(), x.get_rssi());
+            return;
+          }
+          if (id(found_addresses).size() >= 5) return;
+          ESP_LOGI("Search", "Heater found: %s '%s' %d dB", mac, name.c_str(), x.get_rssi());
+          id(found_addresses).push_back(addr);
+          id(found_names).push_back(name);
+          id(found_signal).push_back(x.get_rssi());
 
 esp32:
   board: esp32dev
@@ -103,6 +145,7 @@ espnow:
         - script.execute:
             id: vv_rx_cmd
             code: !lambda 'return (size >= 2 && data[0] == 70) ? (int) data[1] : 0;'
+
 wifi:
   ssid: !secret wifi_ssid
   password: !secret wifi_password
@@ -111,6 +154,20 @@ wifi:
     password: "12345678"
 
 globals:
+  # Heater selected via search, kept after reboot (0 = use heater_mac)
+  - id: heater_address
+    type: uint64_t
+    restore_value: true
+    initial_value: '0'
+  - id: search_active
+    type: bool
+    initial_value: 'false'
+  - id: found_addresses
+    type: std::vector<uint64_t>
+  - id: found_names
+    type: std::vector<std::string>
+  - id: found_signal
+    type: std::vector<int>
   - id: ble_connected
     type: bool
     initial_value: 'false'
@@ -123,11 +180,35 @@ globals:
   - id: last_command_time
     type: unsigned long
     initial_value: '0'
+  # true as long as current values from the heater are available
+  - id: data_valid
+    type: bool
+    initial_value: 'false'
+  - id: last_rx_time
+    type: uint32_t
+    initial_value: '0'
+  # last reported state: 0 = off, 1 = running, 2 = cooling down / venting
+  - id: heater_state
+    type: int
+    initial_value: '0'
+  # when the on/off toggle command was last sent
+  - id: power_sent
+    type: uint32_t
+    initial_value: '0'
+  - id: power_attempts
+    type: int
+    initial_value: '0'
+  - id: power_send
+    type: bool
+    initial_value: 'false'
+  - id: power_target
+    type: bool
+    initial_value: 'false'
   # Ultimo stato letto dal riscaldatore (per il pacchetto ESP-NOW)
   - id: vv_power            # 0 = OFF, 1 = ON, 2 = raffreddamento
     type: uint8_t
     initial_value: '0'
-  - id: vv_state            # 0..5 = Ready, Warm-up, Self-test, Ignition, Heating, Shut down (255 = ignoto)
+  - id: vv_state            # 0..4 = Ready, Warm-up, Self-test, Ignition, Heating (255 = ignoto)
     type: uint8_t
     initial_value: '255'
 
@@ -139,13 +220,14 @@ script:
     parameters:
       code: int
     then:
+      # 1 = accensione/spegnimento: passa dalla commutazione sicura (invia solo se lo stato differisce)
       - if:
           condition:
             lambda: 'return code == 1;'
           then:
             - script.execute:
-                id: send_command_safe
-                cmd: 0xA1
+                id: heater_switch_safe
+                turn_on: !lambda 'return id(heater_state) != 1;'
       - if:
           condition:
             lambda: 'return code == 2;'
@@ -182,9 +264,80 @@ script:
           then:
             - button.press: btn_fan_down
 
+  # Searches for heaters for 30 s. If exactly one is found nearby it is adopted,
+  # otherwise pick a number with "Choose heater".
+  - id: heater_search
+    mode: single
+    then:
+      - if:
+          condition:
+            lambda: 'return id(data_valid) && id(heater_state) != 0;'
+          then:
+            - lambda: 'id(search_text).publish_state("Heater still running - switch it off first");'
+            - script.stop: heater_search
+      - script.stop: heater_switch_safe
+      - lambda: |-
+          id(found_addresses).clear();
+          id(found_names).clear();
+          id(found_signal).clear();
+          id(heater_ble).set_enabled(false);
+          id(search_active) = true;
+          id(search_text).publish_state("Searching (30 s) ...");
+      - script.execute: data_invalidate
+      - delay: 30s
+      - lambda: |-
+          id(search_active) = false;
+          const size_t cnt = id(found_addresses).size();
+          // A single weak signal may be the neighbour's heater
+          if (cnt == 1 && id(found_signal)[0] >= -75) {
+            id(heater_adopt).execute(1);
+            return;
+          }
+          std::string text = "No heater found. Close the manufacturer app and search again.";
+          if (cnt > 0) {
+            text = "Choose number:";
+            for (size_t i = 0; i < cnt; i++) {
+              const uint64_t addr = id(found_addresses)[i];
+              char line[48];
+              snprintf(line, sizeof(line), " %d) %02X:%02X:%02X:%02X:%02X:%02X %ddB", (int) i + 1,
+                       (int) ((addr >> 40) & 0xFF), (int) ((addr >> 32) & 0xFF), (int) ((addr >> 24) & 0xFF),
+                       (int) ((addr >> 16) & 0xFF), (int) ((addr >> 8) & 0xFF), (int) (addr & 0xFF), id(found_signal)[i]);
+              text += line;
+            }
+          }
+          id(search_text).publish_state(text);
+          id(heater_ble).set_enabled(true);
+
+  - id: heater_adopt
+    mode: restart
+    parameters:
+      num: int
+    then:
+      - if:
+          condition:
+            lambda: |-
+              return (id(data_valid) && id(heater_state) != 0) ||
+                     num < 1 || num > (int) id(found_addresses).size();
+          then:
+            - lambda: 'id(search_text).publish_state("Not adopted: unknown number or heater running");'
+            - script.stop: heater_adopt
+      - script.stop: heater_switch_safe
+      # Disconnect first, then change the address
+      - lambda: 'id(heater_ble).set_enabled(false);'
+      - delay: 2s
+      - lambda: |-
+          id(heater_address) = id(found_addresses)[num - 1];
+          id(heater_ble).set_address(id(heater_address));
+          id(power_sent) = 0;
+          id(search_text).publish_state(std::string("Adopted: ") + id(heater_ble).address_str());
+      - script.execute: data_invalidate
+      - delay: 2s
+      - lambda: |-
+          global_preferences->sync();
+          id(heater_ble).set_enabled(true);
+
   - id: send_command_safe
-    # queued: i tocchi ripetuti dal display (+ + +) non vengono persi mentre un comando e' in corso
-    mode: queued
+    mode: queued        # Befehle nacheinander senden, keiner geht verloren
     max_runs: 10
     parameters:
       cmd: int
@@ -196,6 +349,7 @@ script:
           service_uuid: ${service_uuid}
           characteristic_uuid: ${char_fff2_uuid}
           value: !lambda |-
+            if (cmd == 0xA1) id(power_sent) = millis();
             uint8_t checksum = 0xBA + 0xAB + 0x04 + 0xBB + cmd;
             return {0xBA, 0xAB, 0x04, 0xBB, (uint8_t)cmd, 0x00, 0x00, checksum};
       - delay: 500ms
@@ -208,6 +362,75 @@ script:
       - lambda: |-
           id(command_active) = false;
           id(last_command_time) = millis();
+
+  # On/Off: 0xA1 is a toggle command. So only send it if the reported state
+  # differs from the desired one, and wait for confirmation.
+  # "restart": the most recently requested state always wins.
+  - id: heater_switch_safe
+    mode: restart
+    parameters:
+      turn_on: bool
+    then:
+      - lambda: 'id(power_attempts) = 0;'
+      - repeat:
+          count: 4      # send at most 3x, the 4th pass only checks
+          then:
+            - script.wait: send_command_safe
+            # Wait for fresh values. If a toggle command is still unconfirmed,
+            # wait up to 15 s for its effect, otherwise it would be toggled twice.
+            - wait_until:
+                condition:
+                  lambda: |-
+                    const bool pending = id(power_sent) != 0 && millis() - id(power_sent) < 15000 &&
+                        (id(power_target) ? id(heater_state) != 1 : id(heater_state) == 1);
+                    return !pending && id(data_valid) && millis() - id(last_rx_time) < 7000 &&
+                        (id(power_sent) == 0 || (int32_t)(id(last_rx_time) - id(power_sent)) > 3000);
+                timeout: 20s
+            - lambda: |-
+                const bool fresh = id(data_valid) && millis() - id(last_rx_time) < 7000 &&
+                    (id(power_sent) == 0 || (int32_t)(id(last_rx_time) - id(power_sent)) > 3000);
+                const bool reached = turn_on ? id(heater_state) == 1 : id(heater_state) != 1;
+                id(power_send) = false;
+                if (!fresh) {
+                  ESP_LOGW("Switch", "No current values from the heater - nothing sent");
+                } else if (reached) {
+                  ESP_LOGI("Switch", "Heater is %s", turn_on ? "on" : "off or shutting down");
+                } else if (turn_on && id(heater_state) == 2) {
+                  ESP_LOGW("Switch", "Heater is cooling down or venting - not switched on");
+                } else if (id(power_attempts) >= 3) {
+                  ESP_LOGE("Switch", "No confirmation after 3 attempts");
+                } else {
+                  id(power_send) = true;
+                  id(power_attempts) += 1;
+                  id(power_target) = turn_on;
+                }
+            - if:
+                condition:
+                  lambda: 'return !id(power_send);'
+                then:
+                  # Set the switch to the reported state
+                  - lambda: 'id(heating_switch).publish_state(id(heater_state) == 1);'
+                  - script.stop: heater_switch_safe
+            - script.execute:
+                id: send_command_safe
+                cmd: 0xA1
+
+  # Connection lost or values stale: report everything as unknown
+  - id: data_invalidate
+    then:
+      - lambda: |-
+          id(data_valid) = false;
+          id(data_current).publish_state(false);
+          id(heating_an_sensor).invalidate_state();
+          id(target_temp).publish_state(NAN);
+          id(room_temp).publish_state(NAN);
+          id(input_voltage).publish_state(NAN);
+          id(shelltemperature).publish_state(NAN);
+          id(operation_text).publish_state("Unknown");
+          id(error_text).publish_state("Unknown");
+          id(heating_status_text).publish_state("No data");
+          id(vv_power) = 0;
+          id(vv_state) = 255;
 
 interval:
   # Telemetria verso il display LCD (ogni 2 s, anche con BLE scollegato: il flag bit0 lo segnala)
@@ -229,6 +452,17 @@ interval:
               (uint8_t) (room & 0xFF), (uint8_t) ((room >> 8) & 0xFF),
               u8(id(shelltemperature).state),
               (uint8_t) (volt & 0xFF), (uint8_t) ((volt >> 8) & 0xFF)};
+
+  # If nothing arrives from the heater for 30 s, the values are considered stale
+  - interval: 5s
+    then:
+      - if:
+          condition:
+            lambda: 'return id(data_valid) && millis() - id(last_rx_time) > 30000;'
+          then:
+            - script.execute: data_invalidate
+      # forget the old toggle command after 1 min (protection against millis() overflow)
+      - lambda: 'if (millis() - id(power_sent) > 60000) id(power_sent) = 0;'
 
   - interval: 5s
     then:
@@ -261,8 +495,20 @@ ble_client:
     on_disconnect:
       - lambda: 'id(ble_connected) = false;'
       - logger.log: "BLE Not Connected"
+      - script.execute: data_invalidate
 
 text_sensor:
+  - platform: template
+    name: "Heater Search"
+    id: search_text
+    icon: "mdi:bluetooth-connect"
+
+  - platform: template
+    name: "Heater Address"
+    icon: "mdi:identifier"
+    update_interval: 10s
+    lambda: 'return std::string(id(heater_ble).address_str());'
+
   - platform: template
     name: "Operating mode"
     id: operation_text
@@ -271,10 +517,20 @@ text_sensor:
     name: "Heating status"
     id: heating_status_text
 
+  - platform: template
+    name: "Error"
+    id: error_text
+    icon: "mdi:alert-circle-outline"
+
 binary_sensor:
   - platform: template
     name: "Heating Status"
     id: heating_an_sensor
+
+  - platform: template
+    name: "Data current"
+    id: data_current
+    device_class: connectivity
 
 sensor:
   - platform: template
@@ -309,6 +565,9 @@ sensor:
     characteristic_uuid: ${char_fff1_uuid}
     name: "BLE Raw data"
     notify: true
+    # Do not poll actively: the heater does not answer read requests, after 30 s
+    # the connection would be dropped. Values arrive via notifications.
+    update_interval: never
     lambda: |-
       if (x.size() >= 21 && x[0] == 0xAB && x[1] == 0xBA) {
         uint8_t power = x[4];
@@ -316,28 +575,59 @@ sensor:
         uint8_t goal = x[6];
         uint8_t operating_state = x[7];
         uint8_t tension = x[9];
-        float roomtemp = x[11] / 2.2;
+        // Byte 11: raw value minus 30 (°C) or minus 22 (°F), byte 10 = unit.
+        // Mapping from github.com/Spettacolo83/homeassistant-diesel-heater (MIT)
+        float roomtemp = (x[10] == 1) ? ((int) x[11] - 22 - 32) / 1.8f : (float) ((int) x[11] - 30);
         uint8_t shelltemp = x[13];
         
-        const char* state_names[] = {"Ready", "Warm-up", "Self-test", "Ignition", "Heating", "Shut down"};
-        const char* power_status = (power == 0x00) ? "OFF" : (power == 0x01) ? "ON" : "Cooling phase";
+        const char* state_names[] = {"Ready", "Warm-up", "Self-test", "Ignition", "Heating"};
+        // 0 = off, 1 = heating, 2 = cooling down, 4 = venting, 6 = standby
+        const bool is_off = (power == 0x00 || power == 0x06);
+        const char* power_status = is_off ? "OFF" : (power == 0x01) ? "ON" : (power == 0x04) ? "Venting" : "Cooling phase";
         
-        id(vv_power) = power;
-        id(vv_state) = operating_state;
-
-        ESP_LOGW("BLE", "power: %s | Mode: %s | goal: %d", power_status, mode_flag ? "Automatic" : "Manual", goal);
+        // Mode 0xFF means fault, byte 6 is then the error code
+        const bool fault = (mode_flag == 0xFF);
+        
+        ESP_LOGW("BLE", "power: %s (%d) | Mode: %d | goal/error: %d", power_status, power, mode_flag, goal);
+        
+        // Only byte 4 decides: when switching off it changes to cooling down immediately.
+        // (Byte 7 = 5 also occurs while the heater is burning at full power.)
+        id(heater_state) = is_off ? 0 : (power == 0x01) ? 1 : 2;
+        // Per il display (ESP-NOW): 0 = OFF, 1 = ON, 2 = raffreddamento/ventilazione
+        id(vv_power) = id(heater_state);
+        // Stato 5 compare anche a pieno regime: per il display vale "Heating" (4)
+        id(vv_state) = (operating_state > 4) ? 4 : operating_state;
+        id(last_rx_time) = millis();
+        id(data_valid) = true;
+        id(data_current).publish_state(true);
         
         id(heating_an_sensor).publish_state(power == 0x01);
-        id(heating_switch).publish_state(power == 0x01);
-        id(current_mode) = mode_flag;
-        id(target_temp).publish_state(goal);
+        // Do not jump back during a switching operation
+        if (!id(heater_switch_safe).is_running()) {
+          id(heating_switch).publish_state(id(heater_state) == 1);
+        }
+        // On a fault, do not overwrite mode and target value
+        if (!fault) {
+          id(current_mode) = mode_flag;
+          id(target_temp).publish_state(goal);
+          id(operation_text).publish_state(mode_flag ? "Automatic" : "Manual");
+        }
+        
+        const char* error_names[] = {"E2 - Voltage", "E3 - Glow plug", "E4 - Fuel pump", "E5 - Overheating",
+          "E6 - Fan", "E7 - Communication", "E8 - Flame-out", "E9 - Sensor", "E10 - Start failure", "CO alarm"};
+        std::string error = "No error";
+        if (fault && goal >= 2 && goal <= 11) {
+          error = error_names[goal - 2];
+        } else if (fault && goal != 0) {
+          error = "Error code " + std::to_string(goal);
+        }
+        id(error_text).publish_state(error);
         id(room_temp).publish_state(roomtemp);
         id(input_voltage).publish_state(tension);
         id(shelltemperature).publish_state(shelltemp);
-        id(operation_text).publish_state(mode_flag ? "Automatic" : "Manual");
         
         std::string status_text = power_status;
-        if (power == 0x01 && operating_state < 6) {
+        if (power == 0x01 && operating_state < 5) {
           status_text = status_text + " - " + state_names[operating_state];
         }
         id(heating_status_text).publish_state(status_text);
@@ -350,14 +640,15 @@ switch:
     id: heating_switch
     icon: "mdi:fire"
     optimistic: true
+    restore_mode: DISABLED   # do not switch anything when the ESP reboots
     turn_on_action:
       - script.execute:
-          id: send_command_safe
-          cmd: 0xA1
+          id: heater_switch_safe
+          turn_on: true
     turn_off_action:
       - script.execute:
-          id: send_command_safe
-          cmd: 0xA1
+          id: heater_switch_safe
+          turn_on: false
 
   - platform: template
     name: "Fan"
@@ -389,6 +680,25 @@ switch:
 
 button:
   - platform: template
+    name: "Search heater"
+    icon: "mdi:magnify"
+    on_press:
+      - script.execute: heater_search
+
+  # Discards the found heater, afterwards heater_mac applies again
+  - platform: template
+    name: "Forget heater"
+    icon: "mdi:link-off"
+    on_press:
+      - if:
+          condition:
+            lambda: 'return !(id(data_valid) && id(heater_state) != 0);'
+          then:
+            - lambda: 'id(heater_address) = 0;'
+            - delay: 2s
+            - lambda: 'App.safe_reboot();'
+
+  - platform: template
     name: "Switch Mode"
     id: btn_switch_mode
     icon: "mdi:swap-horizontal"
@@ -404,7 +714,7 @@ button:
     on_press:
       - if:
           condition:
-            lambda: 'return id(current_mode) == 1;'
+            lambda: 'return id(data_valid) && id(current_mode) == 1;'
           then:
             - script.execute:
                 id: send_command_safe
@@ -417,7 +727,7 @@ button:
     on_press:
       - if:
           condition:
-            lambda: 'return id(current_mode) == 1;'
+            lambda: 'return id(data_valid) && id(current_mode) == 1;'
           then:
             - script.execute:
                 id: send_command_safe
@@ -430,7 +740,7 @@ button:
     on_press:
       - if:
           condition:
-            lambda: 'return id(current_mode) == 0;'
+            lambda: 'return id(data_valid) && id(current_mode) == 0;'
           then:
             - script.execute:
                 id: send_command_safe
@@ -443,13 +753,26 @@ button:
     on_press:
       - if:
           condition:
-            lambda: 'return id(current_mode) == 0;'
+            lambda: 'return id(data_valid) && id(current_mode) == 0;'
           then:
             - script.execute:
                 id: send_command_safe
                 cmd: 0xA3
 
 number:
+  - platform: template
+    name: "Choose heater"
+    icon: "mdi:format-list-numbered"
+    min_value: 1
+    max_value: 5
+    step: 1
+    mode: box
+    optimistic: false
+    set_action:
+      - script.execute:
+          id: heater_adopt
+          num: !lambda 'return (int) x;'
+
   - platform: template
     name: "Temperature Target"
     id: temperature_slider
@@ -459,12 +782,11 @@ number:
     unit_of_measurement: "°C"
     mode: slider
     optimistic: false
-    lambda: |-
-      return (id(current_mode) == 1) ? id(target_temp).state : (float)NAN;
+    lambda: 'return (id(current_mode) == 1) ? id(target_temp).state : (float)NAN;'
     set_action:
       - if:
           condition:
-            lambda: 'return id(current_mode) == 1 && (int)x != (int)id(target_temp).state;'
+            lambda: 'return id(data_valid) && id(current_mode) == 1 && (int)x != (int)id(target_temp).state;'
           then:
             - lambda: 'id(command_active) = true;'
             - repeat:
@@ -493,7 +815,7 @@ number:
     set_action:
       - if:
           condition:
-            lambda: 'return id(current_mode) == 0 && (int)x != (int)id(target_temp).state;'
+            lambda: 'return id(data_valid) && id(current_mode) == 0 && (int)x != (int)id(target_temp).state;'
           then:
             - lambda: 'id(command_active) = true;'
             - repeat:
